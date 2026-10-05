@@ -1,0 +1,66 @@
+{
+  "name": "express-audit-trail",
+  "version": "0.1.0",
+  "description": "Automatic audit logging for Express: records who created, updated or deleted what, with pluggable storage (memory, MySQL/MariaDB or your own).",
+  "keywords": [
+    "express",
+    "middleware",
+    "audit",
+    "audit-log",
+    "audit-trail",
+    "logging",
+    "mysql",
+    "mariadb",
+    "typescript"
+  ],
+  "author": "Abraham Gonzalez (https://github.com/Clizco)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Clizco/express-audit-trail.git"
+  },
+  "homepage": "https://github.com/Clizco/express-audit-trail#readme",
+  "bugs": "https://github.com/Clizco/express-audit-trail/issues",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "peerDependencies": {
+    "express": ">=4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.4",
+    "@types/supertest": "^7.2.1",
+    "express": "^5.2.1",
+    "supertest": "^7.3.1",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.3"
+  }
+}
