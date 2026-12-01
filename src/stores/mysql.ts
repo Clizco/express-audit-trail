@@ -12,6 +12,19 @@ export interface MysqlStoreOptions {
   createTable?: boolean;
 }
 
+/**
+ * Cuts `value` to at most `max` characters, as MySQL counts them (code points),
+ * so strict mode never rejects the row and emoji are never split in half.
+ */
+function fit(value: string | null | undefined, max: number): string | null {
+  if (value === null || value === undefined) return null;
+  if (value.length <= max) return value;
+  const chars = Array.from(value);
+  return chars.length <= max ? value : chars.slice(0, max).join("");
+}
+
+const idText = (id: string | number | null): string | null => (id === null ? null : String(id));
+
 /** Store for MySQL / MariaDB. Works with a `mysql2/promise` pool or connection. */
 export function mysqlStore(db: MysqlQueryable, options: MysqlStoreOptions = {}): AuditStore {
   const { table = "audit_logs", createTable = true } = options;
@@ -60,19 +73,20 @@ export function mysqlStore(db: MysqlQueryable, options: MysqlStoreOptions = {}):
           (action, entity_type, entity_id, entity_name, changes, user_id, user_email,
            method, path, status_code, ip_address, user_agent, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        // Sizes match the CREATE TABLE above.
         [
-          entry.action,
-          entry.entityType,
-          entry.entityId === null ? null : String(entry.entityId),
-          entry.entityName,
+          fit(entry.action, 20),
+          fit(entry.entityType, 100),
+          fit(idText(entry.entityId), 100),
+          fit(entry.entityName, 255),
           entry.changes ? JSON.stringify(entry.changes) : null,
-          entry.actor.id === null ? null : String(entry.actor.id),
-          entry.actor.email ?? null,
-          entry.method,
-          entry.path,
+          fit(idText(entry.actor.id ?? null), 100),
+          fit(entry.actor.email, 255),
+          fit(entry.method, 10),
+          fit(entry.path, 500),
           entry.statusCode,
-          entry.ip,
-          entry.userAgent,
+          fit(entry.ip, 64),
+          fit(entry.userAgent, 500),
           entry.timestamp,
         ],
       );

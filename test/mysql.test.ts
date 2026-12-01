@@ -42,6 +42,26 @@ describe("mysqlStore", () => {
     expect(query.mock.calls[0][0]).toContain("INSERT INTO `logs`");
   });
 
+  it("truncates long values to their column size without splitting characters", async () => {
+    const query = vi.fn().mockResolvedValue([]);
+    const long: AuditEntry = {
+      ...entry,
+      entityName: "😀".repeat(300),
+      path: "/" + "a".repeat(600),
+      userAgent: "u".repeat(600),
+      actor: { id: "x".repeat(150), email: "e".repeat(300) },
+    };
+
+    await mysqlStore({ query }, { createTable: false }).save(long);
+
+    const params = query.mock.calls[0][1] as unknown[];
+    expect(params[3]).toBe("😀".repeat(255));
+    expect(params[5]).toBe("x".repeat(100));
+    expect(params[6]).toBe("e".repeat(255));
+    expect(params[8]).toBe("/" + "a".repeat(499));
+    expect(params[11]).toBe("u".repeat(500));
+  });
+
   it("rejects unsafe table names", () => {
     expect(() => mysqlStore({ query: vi.fn() }, { table: "logs; DROP TABLE users" })).toThrow(TypeError);
   });

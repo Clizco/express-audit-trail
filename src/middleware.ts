@@ -35,6 +35,26 @@ function entityTypeFor(segment: string, entities: Record<string, string>): strin
   return segment ? segment.replace(/-/g, "_").toUpperCase() : "UNKNOWN";
 }
 
+/** Normalizes base paths to "/a/b" form, longest first so the most specific one wins. */
+function normalizeBasePaths(basePath: string | string[] | undefined): string[] {
+  const list = Array.isArray(basePath) ? basePath : basePath ? [basePath] : [];
+  return list
+    .map((base) => "/" + base.split("/").filter(Boolean).join("/"))
+    .filter((base) => base !== "/")
+    .sort((a, b) => b.length - a.length);
+}
+
+/** Removes the first matching base path, only on a segment boundary ("/api" never strips "/apiary"). */
+function stripBasePath(path: string, basePaths: string[]): string {
+  for (const base of basePaths) {
+    if (path === base) return "/";
+    if (path.startsWith(base + "/")) return path.slice(base.length);
+  }
+  return path;
+}
+
+const NO_ACTOR: AuditActor = { id: null, email: null };
+
 /**
  * Express middleware that records every successful POST, PUT, PATCH and DELETE.
  *
@@ -57,6 +77,16 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
   }
 
   const redactKeys = [...DEFAULT_REDACT, ...redact];
+  const basePaths = normalizeBasePaths(options.basePath);
+
+  /** Reports an error without ever letting it escape: a throwing onError must not crash the app. */
+  const report = (error: unknown, entry: AuditEntry) => {
+    try {
+      onError(error, entry);
+    } catch (onErrorFailure) {
+      console.error("[express-audit-trail] onError threw while handling:", error, onErrorFailure);
+    }
+  };
 
   return function auditTrailMiddleware(req: Request, res: Response, next: NextFunction) {
     const action = ACTION_BY_METHOD[req.method];
@@ -73,13 +103,13 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
       return originalJson(body);
     };
 
-    res.on("finish", () => {
+    const recordEntry = () => {
       if (res.statusCode < 200 || res.statusCode >= 400) return;
 
       const body = asRecord(req.body);
       const result = asRecord(responseBody);
       const params = asRecord(req.params);
-      const segment = path.split("/").filter(Boolean)[0] ?? "";
+      const segment = stripBasePath(path, basePaths).split("/").filter(Boolean)[0] ?? "";
       const entityType = entityTypeFor(segment, entities);
 
       const entityId =
@@ -99,13 +129,22 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
 
       const changes = sanitize(req.body, redactKeys) as AnyRecord | null;
 
+      // getActor is user code: if it throws, keep the entry with an unknown actor and report it.
+      let actor: AuditActor = NO_ACTOR;
+      let actorError: { error: unknown } | null = null;
+      try {
+        actor = getActor(req) ?? NO_ACTOR;
+      } catch (error) {
+        actorError = { error };
+      }
+
       const entry: AuditEntry = {
         action,
         entityType,
         entityId,
         entityName,
         changes: changes && Object.keys(changes).length > 0 ? changes : null,
-        actor: getActor(req) ?? { id: null, email: null },
+        actor,
         method: req.method,
         path,
         statusCode: res.statusCode,
@@ -114,9 +153,21 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
         timestamp: new Date(),
       };
 
+      if (actorError) report(actorError.error, entry);
+
       Promise.resolve()
         .then(() => store.save(entry))
-        .catch((error) => onError(error, entry));
+        .catch((error) => report(error, entry));
+    };
+
+    // This runs after the response is sent, outside Express's error handling:
+    // anything that escapes here would be an uncaught exception and crash the process.
+    res.on("finish", () => {
+      try {
+        recordEntry();
+      } catch (error) {
+        console.error("[express-audit-trail] failed to build audit entry:", error);
+      }
     });
 
     next();
