@@ -1,6 +1,6 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { DEFAULT_REDACT, sanitize } from "./sanitize.js";
-import type { AuditAction, AuditActor, AuditEntry, AuditTrailOptions } from "./types.js";
+import type { AuditAction, AuditActor, AuditEntry, AuditOverrides, AuditTrailOptions } from "./types.js";
 
 const ACTION_BY_METHOD: Record<string, AuditAction> = {
   POST: "CREATE",
@@ -22,13 +22,18 @@ const asId = (value: unknown): string | number | null => {
   return null;
 };
 
+const asText = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
 function defaultGetActor(req: Request): AuditActor {
   const user = asRecord((req as Request & { user?: unknown }).user);
   return {
     id: asId(user.id ?? user._id),
-    email: typeof user.email === "string" ? user.email : null,
+    email: asText(user.email),
+    role: asText(user.role),
   };
 }
+
+const unknownActor = (): AuditActor => ({ id: null, email: null, role: null });
 
 function entityTypeFor(segment: string, entities: Record<string, string>): string {
   if (entities[segment]) return entities[segment];
@@ -53,7 +58,27 @@ function stripBasePath(path: string, basePaths: string[]): string {
   return path;
 }
 
-const NO_ACTOR: AuditActor = { id: null, email: null };
+/** Sanitized copy of an object (or array, e.g. a bulk request), or null when there is nothing to keep. */
+function cleanRecord(value: unknown, redactKeys: string[]): AnyRecord | null {
+  const cleaned = sanitize(value, redactKeys);
+  return cleaned && typeof cleaned === "object" && Object.keys(cleaned).length > 0
+    ? (cleaned as AnyRecord)
+    : null;
+}
+
+/**
+ * Adds details to the audit entry of the current request, or overrides inferred ones.
+ * Several calls are merged; later values win.
+ *
+ * @example
+ * const before = await users.findById(req.params.id);
+ * await users.update(req.params.id, req.body);
+ * setAudit(res, { before, meta: { reason: req.body.reason } });
+ */
+export function setAudit(res: Response, overrides: AuditOverrides): void {
+  const current = asRecord(res.locals.audit) as AuditOverrides;
+  res.locals.audit = { ...current, ...overrides };
+}
 
 /**
  * Express middleware that records every successful POST, PUT, PATCH and DELETE.
@@ -67,6 +92,7 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
     getActor = defaultGetActor,
     entities = {},
     exclude = [],
+    skip,
     redact = [],
     nameKeys = DEFAULT_NAME_KEYS,
     onError = (error) => console.error("[express-audit-trail]", error),
@@ -96,6 +122,16 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
       return next();
     }
 
+    // User code: a throwing skip() must not break the request. Audit it and report the error.
+    const userErrors: unknown[] = [];
+    if (skip) {
+      try {
+        if (skip(req)) return next();
+      } catch (error) {
+        userErrors.push(error);
+      }
+    }
+
     let responseBody: unknown;
     const originalJson = res.json.bind(res);
     res.json = (body: unknown) => {
@@ -106,36 +142,40 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
     const recordEntry = () => {
       if (res.statusCode < 200 || res.statusCode >= 400) return;
 
+      const overrides = asRecord(res.locals.audit) as AuditOverrides;
+      if (overrides.skip) return;
+
       const body = asRecord(req.body);
       const result = asRecord(responseBody);
       const params = asRecord(req.params);
       const segment = stripBasePath(path, basePaths).split("/").filter(Boolean)[0] ?? "";
-      const entityType = entityTypeFor(segment, entities);
+      const entityType = overrides.entityType || entityTypeFor(segment, entities);
 
       const entityId =
-        asId(result.id) ??
-        asId(result._id) ??
-        asId(result.insertId) ??
-        asId(params.id) ??
-        asId(body.id);
+        overrides.entityId !== undefined
+          ? overrides.entityId
+          : (asId(result.id) ??
+            asId(result._id) ??
+            asId(result.insertId) ??
+            asId(params.id) ??
+            asId(body.id));
 
       const nameSource = { ...result, ...body };
       const nameKey = nameKeys.find((key) => asId(nameSource[key]) !== null);
-      const entityName = nameKey
-        ? String(nameSource[nameKey])
-        : entityId !== null
-          ? `${entityType} #${entityId}`
-          : null;
+      const entityName =
+        overrides.entityName !== undefined
+          ? overrides.entityName
+          : nameKey
+            ? String(nameSource[nameKey])
+            : entityId !== null
+              ? `${entityType} #${entityId}`
+              : null;
 
-      const changes = sanitize(req.body, redactKeys) as AnyRecord | null;
-
-      // getActor is user code: if it throws, keep the entry with an unknown actor and report it.
-      let actor: AuditActor = NO_ACTOR;
-      let actorError: { error: unknown } | null = null;
+      let actor = unknownActor();
       try {
-        actor = getActor(req) ?? NO_ACTOR;
+        actor = getActor(req) ?? actor;
       } catch (error) {
-        actorError = { error };
+        userErrors.push(error);
       }
 
       const entry: AuditEntry = {
@@ -143,7 +183,9 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
         entityType,
         entityId,
         entityName,
-        changes: changes && Object.keys(changes).length > 0 ? changes : null,
+        changes: cleanRecord(req.body, redactKeys),
+        before: cleanRecord(overrides.before, redactKeys),
+        meta: cleanRecord(overrides.meta, redactKeys),
         actor,
         method: req.method,
         path,
@@ -153,7 +195,7 @@ export function auditTrail(options: AuditTrailOptions): RequestHandler {
         timestamp: new Date(),
       };
 
-      if (actorError) report(actorError.error, entry);
+      for (const error of userErrors) report(error, entry);
 
       Promise.resolve()
         .then(() => store.save(entry))

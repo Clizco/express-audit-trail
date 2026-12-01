@@ -1,4 +1,5 @@
 import type { AuditEntry, AuditStore } from "../types.js";
+import { COLUMNS, type Column } from "./columns.js";
 
 /** Anything with a promise-based `query(sql, params)`, like a `mysql2/promise` pool. */
 export interface MysqlQueryable {
@@ -8,22 +9,41 @@ export interface MysqlQueryable {
 export interface MysqlStoreOptions {
   /** Table name. Default: `audit_logs`. */
   table?: string;
-  /** Create the table on first write if it does not exist. Default: `true`. */
+  /**
+   * Create the table on first write if it does not exist, and add columns introduced
+   * by newer versions to an existing one. Default: `true`.
+   */
   createTable?: boolean;
 }
 
-/**
- * Cuts `value` to at most `max` characters, as MySQL counts them (code points),
- * so strict mode never rejects the row and emoji are never split in half.
- */
-function fit(value: string | null | undefined, max: number): string | null {
-  if (value === null || value === undefined) return null;
-  if (value.length <= max) return value;
-  const chars = Array.from(value);
-  return chars.length <= max ? value : chars.slice(0, max).join("");
-}
+const TYPES: Record<Column["kind"], (column: Column) => string> = {
+  text: (c) => `VARCHAR(${c.size})`,
+  json: () => "JSON",
+  int: () => "SMALLINT",
+  datetime: () => "DATETIME",
+};
 
-const idText = (id: string | number | null): string | null => (id === null ? null : String(id));
+const definition = (column: Column) =>
+  `\`${column.name}\` ${TYPES[column.kind](column)}${column.required ? " NOT NULL" : ""}`;
+
+/** MySQL "Duplicate column name": another process added the column first. */
+const isDuplicateColumn = (error: unknown) => {
+  const { errno, code } = (error ?? {}) as { errno?: number; code?: string };
+  return errno === 1060 || code === "ER_DUP_FIELDNAME";
+};
+
+/** Reads column names from a SHOW COLUMNS result, as returned by mysql2 (`[rows, fields]`) or a plain row array. */
+function columnNames(result: unknown): Set<string> {
+  const rows = Array.isArray(result) && Array.isArray(result[0]) ? result[0] : result;
+  const names = new Set<string>();
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const field = (row as { Field?: unknown; field?: unknown })?.Field ?? (row as { field?: unknown })?.field;
+      if (typeof field === "string") names.add(field);
+    }
+  }
+  return names;
+}
 
 /** Store for MySQL / MariaDB. Works with a `mysql2/promise` pool or connection. */
 export function mysqlStore(db: MysqlQueryable, options: MysqlStoreOptions = {}): AuditStore {
@@ -33,62 +53,62 @@ export function mysqlStore(db: MysqlQueryable, options: MysqlStoreOptions = {}):
     throw new TypeError(`express-audit-trail: invalid table name "${table}"`);
   }
 
-  let ready: Promise<unknown> | null = null;
-  const ensureTable = () => {
-    if (!createTable) return Promise.resolve();
-    ready ??= db
-      .query(
+  /**
+   * Prepares the table once and resolves to the columns to write.
+   * Tables created by 0.1.x lack the newer columns: with `createTable` they are added,
+   * otherwise only the columns that exist are written, so an upgrade never breaks inserts.
+   */
+  const prepare = async (): Promise<Column[]> => {
+    if (createTable) {
+      await db.query(
         `CREATE TABLE IF NOT EXISTS \`${table}\` (
           id INT AUTO_INCREMENT PRIMARY KEY,
-          action VARCHAR(20) NOT NULL,
-          entity_type VARCHAR(100) NOT NULL,
-          entity_id VARCHAR(100),
-          entity_name VARCHAR(255),
-          changes JSON,
-          user_id VARCHAR(100),
-          user_email VARCHAR(255),
-          method VARCHAR(10) NOT NULL,
-          path VARCHAR(500) NOT NULL,
-          status_code SMALLINT NOT NULL,
-          ip_address VARCHAR(64),
-          user_agent VARCHAR(500),
-          created_at DATETIME NOT NULL,
+          ${COLUMNS.map(definition).join(",\n          ")},
           INDEX idx_entity (entity_type, entity_id),
           INDEX idx_user (user_id),
           INDEX idx_created_at (created_at)
         )`,
-      )
-      .catch((error) => {
-        ready = null;
-        throw error;
-      });
+      );
+    }
+
+    let existing: Set<string>;
+    try {
+      existing = columnNames(await db.query(`SHOW COLUMNS FROM \`${table}\``));
+    } catch {
+      return COLUMNS; // Cannot inspect the table: write everything, as 0.1.x did.
+    }
+    if (existing.size === 0) return COLUMNS;
+
+    const missing = COLUMNS.filter((column) => !existing.has(column.name));
+    if (createTable) {
+      for (const column of missing) {
+        try {
+          await db.query(`ALTER TABLE \`${table}\` ADD COLUMN ${definition(column)}`);
+        } catch (error) {
+          if (!isDuplicateColumn(error)) throw error;
+        }
+      }
+      return COLUMNS;
+    }
+    return COLUMNS.filter((column) => existing.has(column.name));
+  };
+
+  let ready: Promise<Column[]> | null = null;
+  const columns = () => {
+    ready ??= prepare().catch((error) => {
+      ready = null; // Try again on the next write.
+      throw error;
+    });
     return ready;
   };
 
   return {
     async save(entry: AuditEntry) {
-      await ensureTable();
+      const cols = await columns();
       await db.query(
-        `INSERT INTO \`${table}\`
-          (action, entity_type, entity_id, entity_name, changes, user_id, user_email,
-           method, path, status_code, ip_address, user_agent, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        // Sizes match the CREATE TABLE above.
-        [
-          fit(entry.action, 20),
-          fit(entry.entityType, 100),
-          fit(idText(entry.entityId), 100),
-          fit(entry.entityName, 255),
-          entry.changes ? JSON.stringify(entry.changes) : null,
-          fit(idText(entry.actor.id ?? null), 100),
-          fit(entry.actor.email, 255),
-          fit(entry.method, 10),
-          fit(entry.path, 500),
-          entry.statusCode,
-          fit(entry.ip, 64),
-          fit(entry.userAgent, 500),
-          entry.timestamp,
-        ],
+        `INSERT INTO \`${table}\` (${cols.map((c) => c.name).join(", ")})
+         VALUES (${cols.map(() => "?").join(", ")})`,
+        cols.map((column) => column.value(entry)),
       );
     },
   };

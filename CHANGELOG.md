@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 — 2026-12-01
+
+### Added
+
+- `setAudit(res, { ... })` (or `res.locals.audit`): a route can attach the entity's previous state (`before`), extra details (`meta`), override `entityType` / `entityId` / `entityName`, or `skip` the entry.
+- `AuditEntry.before` and `AuditEntry.meta`, both redacted like `changes`.
+- `actor.role`: the default `getActor` now also reads `req.user.role`.
+- `skip(req)` option to not audit some requests. If it throws, the request is still audited and the error goes to `onError`.
+- `postgresStore(pool, { table, createTable })` for PostgreSQL (`pg` Pool or Client), with `JSONB` columns, indexes, schema-qualified tables, and safe startup when several app instances create the table at once.
+- New default redacted keys: `privateKey`, `cookie`, `cardNumber`, `cvv`.
+- Tests now run against Express 4 and Express 5.
+
+### Changed
+
+- **Redaction matches whole words instead of any substring.** `password` still removes `user_password`, `userPassword` and `PASSWORD_HASH`, and `apiKey` now also removes `x-api-key` and `apikey`, but `secret` no longer removes `secretary` and `token` no longer removes `tokenizer`. If you relied on partial matches, add those keys to `redact`.
+- `mysqlStore` writes three new columns: `before_state`, `meta`, `user_role`. With `createTable: true` (the default) they are added to existing tables automatically. With `createTable: false`, only the columns your table has are written, so nothing breaks; see the README for the `ALTER TABLE`.
+- `AuditEntry` has two new required fields (`before`, `meta`). Custom stores are unaffected; code that builds `AuditEntry` objects by hand (e.g. tests) must add them.
+
 ## 0.1.2 — 2026-12-01
 
 ### Fixed
