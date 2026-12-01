@@ -109,6 +109,89 @@ describe("auditTrail", () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it("never crashes the process when getActor throws, and still saves the entry", async () => {
+    const uncaught = vi.fn();
+    process.prependListener("uncaughtException", uncaught);
+    const onError = vi.fn();
+    const { app, store } = createApp({
+      onError,
+      getActor: () => {
+        throw new Error("bad token");
+      },
+    });
+
+    const res = await request(app).post("/users").send({ name: "Ana" });
+    await flush();
+    process.off("uncaughtException", uncaught);
+
+    expect(res.status).toBe(201);
+    expect(uncaught).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
+    expect(store.entries).toHaveLength(1);
+    expect(store.entries[0].actor).toEqual({ id: null, email: null });
+  });
+
+  it("never crashes the process when onError itself throws", async () => {
+    const unhandled = vi.fn();
+    process.prependListener("unhandledRejection", unhandled);
+    const failing: AuditStore = { save: () => Promise.reject(new Error("db down")) };
+    const { app } = createApp({
+      store: failing,
+      onError: () => {
+        throw new Error("logger down");
+      },
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await request(app).post("/users").send({ name: "Ana" });
+    await flush();
+    process.off("unhandledRejection", unhandled);
+    consoleError.mockRestore();
+
+    expect(res.status).toBe(201);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it("strips basePath before inferring the entity type", async () => {
+    const store = memoryStore();
+    const app = express();
+    app.use(express.json());
+    app.use(auditTrail({ store, basePath: "/api/v1" }));
+    const router = express.Router();
+    router.put("/users/:id", (_req, res) => res.json({ ok: true }));
+    router.post("/apiary", (_req, res) => res.status(201).json({ id: 1 }));
+    app.use("/api/v1", router);
+    app.post("/api/v1x/things", (_req, res) => res.status(201).json({ id: 2 }));
+
+    await request(app).put("/api/v1/users/3").send({ name: "Bea" });
+    await request(app).post("/api/v1/apiary").send({});
+    await request(app).post("/api/v1x/things").send({});
+    await flush();
+
+    expect(store.entries.map((e) => [e.entityType, e.entityId, e.path])).toEqual([
+      ["USERS", "3", "/api/v1/users/3"],
+      ["APIARY", 1, "/api/v1/apiary"],
+      // Not under the base path on a segment boundary, so it is left untouched.
+      ["API", 2, "/api/v1x/things"],
+    ]);
+  });
+
+  it("accepts several base paths", async () => {
+    const store = memoryStore();
+    const app = express();
+    app.use(express.json());
+    app.use(auditTrail({ store, basePath: ["/api/v1", "/api/v2/"] }));
+    app.post("/api/v1/users", (_req, res) => res.status(201).json({ id: 1 }));
+    app.post("/api/v2/orders", (_req, res) => res.status(201).json({ id: 2 }));
+
+    await request(app).post("/api/v1/users").send({});
+    await request(app).post("/api/v2/orders").send({});
+    await flush();
+
+    expect(store.entries.map((e) => e.entityType)).toEqual(["USERS", "ORDERS"]);
+  });
+
   it("requires a store", () => {
     // @ts-expect-error testing runtime validation
     expect(() => auditTrail({})).toThrow(TypeError);

@@ -33,7 +33,12 @@ export interface AuditTrailOptions {
   store: AuditStore;
   /** Resolves who made the request. Defaults to `req.user` ({ id, email }). */
   getActor?: (req: Request) => AuditActor | null | undefined;
-  /** Maps the first path segment to an entity type, e.g. `{ "exit-orders": "EXIT_ORDER" }`. */
+  /**
+   * Path prefix(es) removed before inferring the entity type, e.g. `"/api/v1"`, so
+   * `/api/v1/users/3` is recorded as `USERS`. The saved `path` keeps the full URL.
+   */
+  basePath?: string | string[];
+  /** Maps the first path segment (after `basePath`) to an entity type, e.g. `{ "exit-orders": "EXIT_ORDER" }`. */
   entities?: Record<string, string>;
   /** Path prefixes that are never audited, e.g. `["/auth/login"]`. */
   exclude?: string[];
@@ -41,6 +46,6 @@ export interface AuditTrailOptions {
   redact?: string[];
   /** Body keys checked, in order, to build a readable entity name. */
   nameKeys?: string[];
-  /** Called when the store throws. Auditing never breaks the request. */
+  /** Called when the store or `getActor` throws. Auditing never breaks the request. */
   onError?: (error: unknown, entry: AuditEntry) => void;
 }

@@ -1,6 +1,6 @@
 {
   "name": "express-audit-trail",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Automatic audit logging for Express: records who created, updated or deleted what, with pluggable storage (memory, MySQL/MariaDB or your own).",
   "keywords": [
     "express",

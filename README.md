@@ -62,7 +62,8 @@ app.use(authMiddleware); // sets req.user = { id, email }
 app.use(
   auditTrail({
     store: mysqlStore(pool), // creates the `audit_logs` table on first write
-    exclude: ["/auth"],
+    basePath: "/api",
+    exclude: ["/api/auth"],
     entities: { "exit-orders": "EXIT_ORDER" },
   })
 );
@@ -76,11 +77,12 @@ Mount it **after** your body parser and auth middleware, and **before** your rou
 |---|---|---|
 | `store` | — | **Required.** Where entries are saved. |
 | `getActor(req)` | `req.user` → `{ id, email }` | Who made the request. |
-| `entities` | `{}` | Maps the first path segment to an entity type. Unmapped segments become `UPPER_SNAKE_CASE` (`/exit-orders` → `EXIT_ORDERS`). |
+| `basePath` | — | Prefix (or list of prefixes) removed before inferring the entity type. With `basePath: "/api/v1"`, `/api/v1/users/3` is recorded as `USERS` instead of `API`. The saved `path` keeps the full URL. |
+| `entities` | `{}` | Maps the first path segment (after `basePath`) to an entity type. Unmapped segments become `UPPER_SNAKE_CASE` (`/exit-orders` → `EXIT_ORDERS`). |
 | `exclude` | `[]` | Path prefixes that are never audited. |
 | `redact` | `[]` | Extra body keys to remove (added to the defaults). Matching is case-insensitive and partial: `password` also removes `user_password`. |
 | `nameKeys` | `["name", "title", "email", "username", "slug"]` | Body/response keys used for a readable `entityName`. |
-| `onError(error, entry)` | `console.error` | Called when the store fails. |
+| `onError(error, entry)` | `console.error` | Called when the store or `getActor` throws. If `getActor` throws, the entry is still saved with an unknown actor. |
 
 The entity id comes from the response (`id`, `_id`, `insertId`), then `req.params.id`, then `req.body.id`.
 
@@ -92,7 +94,7 @@ The entity id comes from the response (`id`, `_id`, `insertId`), then `req.param
 mysqlStore(pool, { table: "audit_logs", createTable: true });
 ```
 
-Works with any object that has a promise-based `query(sql, params)`, such as a `mysql2/promise` pool.
+Works with any object that has a promise-based `query(sql, params)`, such as a `mysql2/promise` pool. Text values longer than their column (for example an `entityName` over 255 characters) are truncated, so strict SQL mode never rejects an entry.
 
 ### Memory
 
