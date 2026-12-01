@@ -1,6 +1,6 @@
 {
   "name": "express-audit-trail",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Automatic audit logging for Express: records who created, updated or deleted what, with pluggable storage (memory, MySQL/MariaDB or your own).",
   "keywords": [
     "express",
@@ -55,12 +55,15 @@
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.4",
+    "@types/node": "^26.6.11",
     "@types/supertest": "^7.2.1",
-    "express": "^5.2.1",
-    "supertest": "^7.3.1",
+    "express": "^5.3.0",
+    "supertest": "^7.3.2",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
-    "vitest": "^5.0.3"
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "esbuild": "^0.28.2"
   }
 }
