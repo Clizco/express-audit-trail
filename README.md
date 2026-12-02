@@ -1,6 +1,7 @@
 # express-audit-trail
 
 [![npm](https://img.shields.io/npm/v/express-audit-trail?color=cb3837&logo=npm)](https://www.npmjs.com/package/express-audit-trail)
+[![npm downloads](https://img.shields.io/npm/dm/express-audit-trail?color=cb3837)](https://www.npmjs.com/package/express-audit-trail)
 [![CI](https://github.com/Clizco/express-audit-trail/actions/workflows/ci.yml/badge.svg)](https://github.com/Clizco/express-audit-trail/actions/workflows/ci.yml)
 ![TypeScript](https://img.shields.io/badge/types-included-3178C6?logo=typescript&logoColor=white)
 ![Zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
@@ -32,6 +33,39 @@ app.use(auditTrail({ store: mysqlStore(pool) }));
 ```
 
 Extracted from a production fleet-management platform, where it keeps the change history of 18 API modules.
+
+## Why
+
+Sooner or later someone asks *"who changed this, and what was it before?"* — a customer, your support team, or an auditor. Adding a log call to every route is tedious and easy to forget; database triggers don't know which user made the request. `express-audit-trail` sits at the HTTP layer, where both the user and the data are known, so one line covers every route you have today and every route you add tomorrow.
+
+## Quick start (no database)
+
+Try it in 30 seconds with the in-memory store:
+
+```js
+import express from "express";
+import { auditTrail, memoryStore } from "express-audit-trail";
+
+const store = memoryStore();
+const app = express();
+
+app.use(express.json());
+app.use(auditTrail({ store }));
+
+app.post("/products", (req, res) => res.status(201).json({ id: 1, ...req.body }));
+app.get("/audit-logs", (_req, res) => res.json(store.entries));
+
+app.listen(3000);
+```
+
+```bash
+curl -X POST localhost:3000/products -H "Content-Type: application/json" -d '{"name":"Laptop","password":"hunter2"}'
+curl localhost:3000/audit-logs
+# → [{ "action": "CREATE", "entityType": "PRODUCTS", "entityId": 1, "entityName": "Laptop",
+#      "changes": { "name": "Laptop" }, ... }]   ← the password never reaches the log
+```
+
+When you're ready, swap `memoryStore()` for `mysqlStore(pool)` or `postgresStore(pool)`.
 
 ## Features
 
@@ -183,7 +217,21 @@ npm run build
 node example/server.js
 ```
 
-Then `POST /products` and open `GET /audit-logs`.
+Then, in another terminal:
+
+```bash
+curl -X POST localhost:3000/api/products -H "Content-Type: application/json" -d '{"name":"Laptop","price":900}'
+curl -X PUT localhost:3000/api/products/1 -H "Content-Type: application/json" -H "x-reason: price update" -d '{"price":850}'
+curl localhost:3000/api/audit-logs
+```
+
+The `PUT` entry includes `before` (the old price) and `meta.reason`.
+
+## Contributing
+
+Issues and pull requests are welcome — bug reports, new stores (MongoDB, SQLite, Prisma…) or docs fixes. Run `npm test` before opening a PR.
+
+If `express-audit-trail` saves you some time, a ⭐ on GitHub helps other developers find it.
 
 ## License
 

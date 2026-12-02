@@ -1,7 +1,7 @@
 {
   "name": "express-audit-trail",
   "version": "0.2.0",
-  "description": "Automatic audit logging for Express: records who created, updated or deleted what, with pluggable storage (memory, MySQL/MariaDB or your own).",
+  "description": "Automatic audit logging for Express: records who created, updated or deleted what, with pluggable storage (memory, MySQL/MariaDB, PostgreSQL or your own).",
   "keywords": [
     "express",
     "middleware",
@@ -11,6 +11,8 @@
     "logging",
     "mysql",
     "mariadb",
+    "postgresql",
+    "postgres",
     "typescript"
   ],
   "author": "Abraham Gonzalez (https://github.com/Clizco)",
